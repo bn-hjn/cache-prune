@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=../lib/prune.sh
+source "$ROOT_DIR/lib/prune.sh"
+
+usage() {
+  cat <<'USAGE'
+Usage: cache-prune [options]
+
+Options:
+  --config PATH   JSON configuration file (default: config/cache-prune.json)
+  --min-age DAYS  Override min_age_days from the configuration
+  --dry-run       Report candidates without deleting files
+  --apply         Delete candidate files and empty directories
+  -h, --help      Show this help
+
+Exit codes:
+  0  completed
+  2  invalid arguments or configuration
+USAGE
+}
+
+die() {
+  echo "cache-prune: $1" >&2
+  exit 2
+}
+
+config_path="$ROOT_DIR/config/cache-prune.json"
+dry_run_override=""
+min_age_override=""
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --config)
+      [ "$#" -ge 2 ] || die "--config requires a path"
+      config_path="$2"
+      shift 2
+      ;;
+    --min-age)
+      [ "$#" -ge 2 ] || die "--min-age requires a value"
+      min_age_override="$2"
+      shift 2
+      ;;
+    --dry-run)
+      dry_run_override="true"
+      shift
+      ;;
+    --apply)
+      dry_run_override="false"
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      die "unknown option: $1"
+      ;;
+  esac
+done
+
+[ -f "$config_path" ] || die "configuration not found: $config_path"
+load_config "$config_path"
+
+min_age="${min_age_override:-$CONFIG_MIN_AGE_DAYS}"
+case "$min_age" in
+  ''|*[!0-9]*) die "min age must be a non-negative integer" ;;
+esac
+
+if [ -n "$dry_run_override" ]; then
+  mode="$dry_run_override"
+else
+  mode="$CONFIG_DRY_RUN"
+fi
+
+case "$mode" in
+  true|false) ;;
+  *) die "dry_run must be true or false" ;;
+esac
+
+total_files=0
+total_bytes=0
+
+for raw_root in "${CONFIG_ROOTS[@]}"; do
+  root="$(expand_path "$raw_root")"
+  [ -d "$root" ] || continue
+
+  find_args=("$root" -type f -mtime +"$min_age")
+  if [ "${#CONFIG_EXCLUDES[@]}" -gt 0 ]; then
+    for pattern in "${CONFIG_EXCLUDES[@]}"; do
+      find_args+=('!' -name "$pattern")
+    done
+  fi
+
+  while IFS= read -r -d '' file; do
+    size="$(wc -c < "$file" | tr -d '[:space:]')"
+    total_files=$((total_files + 1))
+    total_bytes=$((total_bytes + size))
+    if [ "$mode" = "false" ]; then
+      rm -f -- "$file"
+      echo "removed $file"
+    else
+      echo "would remove $file"
+    fi
+  done < <(find "${find_args[@]}" -print0)
+
+  if [ "$mode" = "false" ]; then
+    find "$root" -depth -mindepth 1 -type d -empty -delete
+  fi
+done
+
+if [ "$mode" = "false" ]; then
+  echo "removed $total_files file(s), $(human_bytes "$total_bytes")"
+else
+  echo "dry-run: $total_files file(s), $(human_bytes "$total_bytes")"
+fi
