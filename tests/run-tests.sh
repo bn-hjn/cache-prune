@@ -53,5 +53,6 @@ esac
 [ ! -e "$old" ] || fail "apply did not remove the old file"
 [ -f "$new" ] || fail "apply removed a fresh file"
 [ -f "$lock" ] || fail "apply removed an excluded file"
+[ -d "$TMP_DIR/cache/pip" ] || fail "apply removed the cache root"
 
 echo "cache-prune tests passed"
